@@ -13,6 +13,17 @@ spec:
       labels:
         app: backend
     spec:
+      initContainers:
+        - name: wait-for-db
+          image: postgres:15-alpine
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h db -p 5432 -U al3ks; do
+                echo "waiting for postgres at db:5432...";
+                sleep 2;
+              done
       containers:
         - name: backend
           image: al3ks9/devnotes-backend:latest

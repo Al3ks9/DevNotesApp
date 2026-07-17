@@ -30,7 +30,7 @@ services:
     image: al3ks9/devnotes-frontend:latest
     pull_policy: always
     ports:
-      - "80:80"
+      - "8080:80"
     depends_on:
       - backend
 
