@@ -1,7 +1,16 @@
 from setuptools import setup
 
 APP = ["app/main.py"]
-DATA_FILES = []
+DATA_FILES = [
+    (
+        "resources",
+        [
+            "app/resources/loading.html",
+            "app/resources/error.html",
+            "app/resources/docker-compose.yml",
+        ],
+    )
+]
 OPTIONS = {
     "argv_emulation": False,
     "packages": ["webview"],

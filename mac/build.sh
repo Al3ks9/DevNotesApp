@@ -9,6 +9,8 @@ source .build-venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 
+cp ../docker-compose.yml app/resources/docker-compose.yml
+
 rm -rf build dist
 python setup.py py2app
 

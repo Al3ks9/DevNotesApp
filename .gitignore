@@ -25,3 +25,4 @@ docs/
 
 # Mac packaging
 mac/.build-venv/
+mac/app/resources/docker-compose.yml
