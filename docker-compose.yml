@@ -19,6 +19,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://al3ks:devnotes@db:5432/devnotes
       CORS_ORIGINS: '["http://localhost"]'
+    volumes:
+      - ${HOME}:${HOME}:ro
     depends_on:
       db:
         condition: service_healthy
