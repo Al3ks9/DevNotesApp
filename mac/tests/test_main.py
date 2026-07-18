@@ -99,6 +99,53 @@ def test_startup_sequence_health_timeout_includes_logs():
 
 
 def test_on_closed_runs_compose_down():
+    main._teardown_done = False
     with patch.object(dc, "compose_down") as compose_down:
+        main.on_closed()
+    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+
+
+def test_teardown_is_idempotent():
+    main._teardown_done = False
+    with patch.object(dc, "compose_down") as compose_down:
+        main.teardown()
+        main.teardown()
+    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+
+
+def test_on_closed_after_teardown_does_not_run_compose_down_again():
+    main._teardown_done = False
+    with patch.object(dc, "compose_down") as compose_down:
+        main.teardown()
+        main.on_closed()
+    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+
+
+def test_signal_handler_runs_teardown_once_alongside_other_hooks():
+    main._teardown_done = False
+    with patch.object(dc, "compose_down") as compose_down:
+        main._handle_terminate_signal(None, None)
+        main.on_closed()
+        main.teardown()
+    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+
+
+def test_on_closing_runs_compose_down():
+    # This is the hook that actually fires for Cmd+Q / Dock "Quit" /
+    # `osascript ... quit`, since pywebview's cocoa backend does not run
+    # `events.closed` on that path (only `events.closing`).
+    main._teardown_done = False
+    with patch.object(dc, "compose_down") as compose_down:
+        main.on_closing()
+    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+
+
+def test_on_closing_and_on_closed_together_only_run_compose_down_once():
+    # Regression guard: on the red-button path both `closing` and `closed`
+    # fire for the same window; on the quit path only `closing` fires.
+    # Either way teardown must only actually run once.
+    main._teardown_done = False
+    with patch.object(dc, "compose_down") as compose_down:
+        main.on_closing()
         main.on_closed()
     compose_down.assert_called_once_with(main.COMPOSE_PATH)
