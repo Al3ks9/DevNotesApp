@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    background: #1e1e1e;
+    color: #f0f0f0;
+  }
+  #status {
+    font-size: 16px;
+  }
+</style>
+</head>
+<body>
+  <div id="status">Starting DevNotes&hellip;</div>
+  <script>
+    function setStatus(text) {
+      document.getElementById('status').textContent = text;
+    }
+  </script>
+</body>
+</html>
