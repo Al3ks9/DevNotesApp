@@ -1,4 +1,5 @@
 import atexit
+import json
 import os
 import signal
 
@@ -29,17 +30,14 @@ def window_is_open(window) -> bool:
 def set_status(window, text: str) -> None:
     if not window_is_open(window):
         return
-    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
-    window.evaluate_js(f"setStatus('{escaped}')")
+    window.evaluate_js(f"setStatus({json.dumps(text)})")
 
 
 def show_error(window, message: str, details: str = "") -> None:
     if not window_is_open(window):
         return
     window.load_url(resource_path("error.html"))
-    escaped_message = message.replace("\\", "\\\\").replace("'", "\\'")
-    escaped_details = details.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
-    window.evaluate_js(f"setError('{escaped_message}', '{escaped_details}')")
+    window.evaluate_js(f"setError({json.dumps(message)}, {json.dumps(details)})")
 
 
 def startup_sequence(window) -> None:
@@ -68,6 +66,9 @@ def startup_sequence(window) -> None:
     except dc.HealthCheckTimeoutError:
         logs = dc.compose_logs_tail(COMPOSE_PATH, "backend")
         show_error(window, "DevNotes did not become ready in time.", logs)
+        return
+    except Exception as exc:
+        show_error(window, "DevNotes failed to start.", str(exc))
         return
 
     if window_is_open(window):

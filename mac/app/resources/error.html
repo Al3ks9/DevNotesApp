@@ -31,12 +31,17 @@
     max-height: 300px;
     overflow-y: auto;
   }
+  #hint {
+    color: #aaa;
+    font-size: 13px;
+  }
 </style>
 </head>
 <body>
   <div id="box">
     <h1 id="message">Something went wrong.</h1>
     <pre id="details"></pre>
+    <p id="hint">Quit and reopen DevNotes to retry.</p>
   </div>
   <script>
     function setError(message, details) {

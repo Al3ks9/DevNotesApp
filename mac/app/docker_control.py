@@ -26,7 +26,10 @@ def is_docker_installed() -> bool:
 
 
 def is_docker_running() -> bool:
-    result = subprocess.run(["docker", "info"], capture_output=True, timeout=10)
+    try:
+        result = subprocess.run(["docker", "info"], capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return False
     return result.returncode == 0
 
 

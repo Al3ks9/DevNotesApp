@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -31,6 +32,15 @@ def test_is_docker_running_true():
 def test_is_docker_running_false():
     fake_result = MagicMock(returncode=1)
     with patch("docker_control.subprocess.run", return_value=fake_result):
+        assert docker_control.is_docker_running() is False
+
+
+def test_is_docker_running_false_when_docker_info_hangs():
+    # A cold-starting Docker Desktop can leave `docker info` hanging past
+    # the timeout; that should read as "not running yet", not raise, so
+    # wait_for_docker's polling loop can keep retrying instead of crashing
+    # startup_sequence.
+    with patch("docker_control.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="docker info", timeout=10)):
         assert docker_control.is_docker_running() is False
 
 

@@ -98,6 +98,23 @@ def test_startup_sequence_health_timeout_includes_logs():
     assert show_error.call_args[0][2] == "backend crashed\n"
 
 
+def test_startup_sequence_unexpected_exception_shows_error_instead_of_hanging():
+    # Any unforeseen failure (e.g. a bare RuntimeError from somewhere in the
+    # docker_control calls) must surface as a visible error page rather than
+    # propagating out of startup_sequence and leaving the window stuck on
+    # the loading page forever.
+    window = make_window()
+    with patch("main.window_is_open", return_value=True), \
+         patch.object(dc, "is_docker_installed", return_value=True), \
+         patch.object(dc, "is_docker_running", return_value=True), \
+         patch.object(dc, "compose_up", side_effect=RuntimeError("boom")), \
+         patch("main.show_error") as show_error:
+        main.startup_sequence(window)
+    show_error.assert_called_once()
+    assert show_error.call_args[0][1] == "DevNotes failed to start."
+    assert show_error.call_args[0][2] == "boom"
+
+
 def test_on_closed_runs_compose_down():
     main._teardown_done = False
     with patch.object(dc, "compose_down") as compose_down:
