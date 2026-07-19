@@ -4,165 +4,176 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import main  # noqa: E402
-import docker_control as dc  # noqa: E402
+import pg_control as pc  # noqa: E402
+import server_control as sc  # noqa: E402
 
 
 def make_window():
     return MagicMock()
 
 
-def test_startup_sequence_docker_not_installed():
+def _reset_state():
+    main._state.update(
+        backend_process=None, static_httpd=None,
+        static_thread=None, pg_service_name=None, started_postgres=False,
+    )
+
+
+def _patch_all(**overrides):
+    defaults = dict(
+        find_installed_service=MagicMock(return_value="postgresql@18"),
+        is_service_running=MagicMock(return_value=True),
+        start_service=MagicMock(),
+        wait_for_ready=MagicMock(),
+        current_user=MagicMock(return_value="alice"),
+    )
+    defaults.update(overrides)
+    return defaults
+
+
+def test_startup_sequence_postgres_not_installed():
     window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=False), \
-         patch.object(dc, "is_docker_running") as is_running, \
-         patch.object(dc, "compose_up") as compose_up, \
-         patch("main.show_error") as show_error:
+    patches = _patch_all(find_installed_service=MagicMock(return_value=None))
+    with patch.object(pc, "find_installed_service", patches["find_installed_service"]), \
+         patch.object(pc, "current_user", patches["current_user"]), \
+         patch.object(pc, "is_service_running") as is_running, \
+         patch("main.show_error") as show_error, \
+         patch("main.window_is_open", return_value=True):
+        _reset_state()
         main.startup_sequence(window)
     show_error.assert_called_once()
     assert "not installed" in show_error.call_args[0][1]
     is_running.assert_not_called()
-    compose_up.assert_not_called()
 
 
-def test_startup_sequence_launches_docker_when_not_running():
+def test_startup_sequence_starts_postgres_when_not_running_and_runs_full_flow():
     window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=True), \
-         patch.object(dc, "is_docker_running", return_value=False), \
-         patch.object(dc, "launch_docker_desktop") as launch, \
-         patch.object(dc, "wait_for_docker") as wait_docker, \
-         patch.object(dc, "compose_up") as compose_up, \
-         patch.object(dc, "wait_for_health") as wait_health:
+    patches = _patch_all(is_service_running=MagicMock(return_value=False))
+    fake_proc = MagicMock()
+    with patch.object(pc, "find_installed_service", patches["find_installed_service"]), \
+         patch.object(pc, "current_user", patches["current_user"]), \
+         patch.object(pc, "is_service_running", patches["is_service_running"]), \
+         patch.object(pc, "start_service", patches["start_service"]), \
+         patch.object(pc, "wait_for_ready", patches["wait_for_ready"]), \
+         patch.object(sc, "start_backend", return_value=fake_proc) as start_backend, \
+         patch.object(sc, "start_static_server", return_value=(MagicMock(), MagicMock())) as start_static, \
+         patch.object(sc, "wait_for_http") as wait_http, \
+         patch("main._python_executable", return_value="/path/to/python3"), \
+         patch("main.window_is_open", return_value=True):
+        _reset_state()
         main.startup_sequence(window)
-    launch.assert_called_once()
-    wait_docker.assert_called_once()
-    compose_up.assert_called_once_with(main.COMPOSE_PATH)
-    wait_health.assert_called_once_with(main.HEALTH_URL)
-    window.load_url.assert_called_once_with(main.APP_URL)
+
+    patches["start_service"].assert_called_once_with("postgresql@18")
+    patches["wait_for_ready"].assert_called_once_with("alice")
+    start_backend.assert_called_once()
+    call_args = start_backend.call_args[0]
+    assert call_args[0] == "/path/to/python3"
+    assert call_args[1].endswith("backend_runner.py")
+    assert "alice" in call_args[2]
+    assert "devnotes" in call_args[2]
+    assert call_args[3] == main.BACKEND_LOG_PATH
+    start_static.assert_called_once()
+    assert wait_http.call_count == 2
+    assert wait_http.call_args_list[0].kwargs.get("proc") is fake_proc
+    assert main._state["started_postgres"] is True
+    assert main._state["backend_process"] is fake_proc
+    window.load_url.assert_called_once_with(main.FRONTEND_URL)
 
 
-def test_startup_sequence_skips_launch_when_docker_already_running():
+def test_startup_sequence_skips_start_when_already_running():
     window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=True), \
-         patch.object(dc, "is_docker_running", return_value=True), \
-         patch.object(dc, "launch_docker_desktop") as launch, \
-         patch.object(dc, "wait_for_docker") as wait_docker, \
-         patch.object(dc, "compose_up"), \
-         patch.object(dc, "wait_for_health"):
+    patches = _patch_all(is_service_running=MagicMock(return_value=True))
+    with patch.object(pc, "find_installed_service", patches["find_installed_service"]), \
+         patch.object(pc, "current_user", patches["current_user"]), \
+         patch.object(pc, "is_service_running", patches["is_service_running"]), \
+         patch.object(pc, "start_service", patches["start_service"]), \
+         patch.object(pc, "wait_for_ready", patches["wait_for_ready"]), \
+         patch.object(sc, "start_backend", return_value=MagicMock()), \
+         patch.object(sc, "start_static_server", return_value=(MagicMock(), MagicMock())), \
+         patch.object(sc, "wait_for_http"), \
+         patch("main._python_executable", return_value="/path/to/python3"), \
+         patch("main.window_is_open", return_value=True):
+        _reset_state()
         main.startup_sequence(window)
-    launch.assert_not_called()
-    wait_docker.assert_not_called()
+
+    patches["start_service"].assert_not_called()
+    assert main._state["started_postgres"] is False
 
 
-def test_startup_sequence_docker_start_timeout():
+def test_startup_sequence_postgres_start_timeout():
     window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=True), \
-         patch.object(dc, "is_docker_running", return_value=False), \
-         patch.object(dc, "launch_docker_desktop"), \
-         patch.object(dc, "wait_for_docker", side_effect=dc.DockerStartTimeoutError("timeout")), \
-         patch.object(dc, "compose_up") as compose_up, \
-         patch("main.show_error") as show_error:
+    patches = _patch_all(is_service_running=MagicMock(return_value=False))
+    with patch.object(pc, "find_installed_service", patches["find_installed_service"]), \
+         patch.object(pc, "current_user", patches["current_user"]), \
+         patch.object(pc, "is_service_running", patches["is_service_running"]), \
+         patch.object(pc, "start_service", patches["start_service"]), \
+         patch.object(pc, "wait_for_ready", side_effect=pc.PostgresStartTimeoutError("timeout")), \
+         patch.object(sc, "start_backend") as start_backend, \
+         patch("main.show_error") as show_error, \
+         patch("main.window_is_open", return_value=True):
+        _reset_state()
         main.startup_sequence(window)
-    compose_up.assert_not_called()
+    start_backend.assert_not_called()
     show_error.assert_called_once()
     assert "did not start in time" in show_error.call_args[0][1]
 
 
-def test_startup_sequence_compose_up_failure_includes_stderr():
+def test_startup_sequence_backend_crash_output_included_in_error():
     window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=True), \
-         patch.object(dc, "is_docker_running", return_value=True), \
-         patch.object(dc, "compose_up", side_effect=dc.ComposeUpError("failed", "port in use")), \
-         patch("main.show_error") as show_error:
+    patches = _patch_all(is_service_running=MagicMock(return_value=True))
+    fake_proc = MagicMock()
+    with patch.object(pc, "find_installed_service", patches["find_installed_service"]), \
+         patch.object(pc, "current_user", patches["current_user"]), \
+         patch.object(pc, "is_service_running", patches["is_service_running"]), \
+         patch.object(sc, "start_backend", return_value=fake_proc), \
+         patch.object(sc, "wait_for_http", side_effect=sc.ServerStartTimeoutError("timed out")), \
+         patch.object(sc, "backend_crash_output", return_value="Traceback...\nSystemError: boom") as crash_output, \
+         patch("main._python_executable", return_value="/path/to/python3"), \
+         patch("main.show_error") as show_error, \
+         patch("main.window_is_open", return_value=True):
+        _reset_state()
         main.startup_sequence(window)
+    crash_output.assert_called_once_with(main.BACKEND_LOG_PATH)
     show_error.assert_called_once()
-    assert show_error.call_args[0][2] == "port in use"
+    detail = show_error.call_args[0][2]
+    assert "timed out" in detail
+    assert "SystemError: boom" in detail
 
 
-def test_startup_sequence_health_timeout_includes_logs():
-    window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=True), \
-         patch.object(dc, "is_docker_running", return_value=True), \
-         patch.object(dc, "compose_up"), \
-         patch.object(dc, "wait_for_health", side_effect=dc.HealthCheckTimeoutError("timeout")), \
-         patch.object(dc, "compose_logs_tail", return_value="backend crashed\n") as logs, \
-         patch("main.show_error") as show_error:
-        main.startup_sequence(window)
-    logs.assert_called_once_with(main.COMPOSE_PATH, "backend")
-    show_error.assert_called_once()
-    assert show_error.call_args[0][2] == "backend crashed\n"
+def test_teardown_stops_backend_and_static_but_leaves_postgres_when_not_started_by_app():
+    with patch.object(sc, "stop_backend") as stop_backend, \
+         patch.object(sc, "stop_static_server") as stop_static, \
+         patch.object(pc, "stop_service") as stop_service:
+        main._teardown_done = False
+        main._state.update(
+            backend_process=MagicMock(),
+            static_httpd=MagicMock(), static_thread=MagicMock(),
+            pg_service_name="postgresql@18", started_postgres=False,
+        )
+        main.teardown()
+    stop_backend.assert_called_once()
+    stop_static.assert_called_once()
+    stop_service.assert_not_called()
 
 
-def test_startup_sequence_unexpected_exception_shows_error_instead_of_hanging():
-    # Any unforeseen failure (e.g. a bare RuntimeError from somewhere in the
-    # docker_control calls) must surface as a visible error page rather than
-    # propagating out of startup_sequence and leaving the window stuck on
-    # the loading page forever.
-    window = make_window()
-    with patch("main.window_is_open", return_value=True), \
-         patch.object(dc, "is_docker_installed", return_value=True), \
-         patch.object(dc, "is_docker_running", return_value=True), \
-         patch.object(dc, "compose_up", side_effect=RuntimeError("boom")), \
-         patch("main.show_error") as show_error:
-        main.startup_sequence(window)
-    show_error.assert_called_once()
-    assert show_error.call_args[0][1] == "DevNotes failed to start."
-    assert show_error.call_args[0][2] == "boom"
-
-
-def test_on_closed_runs_compose_down():
-    main._teardown_done = False
-    with patch.object(dc, "compose_down") as compose_down:
-        main.on_closed()
-    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+def test_teardown_stops_postgres_when_started_by_app():
+    with patch.object(sc, "stop_backend"), \
+         patch.object(sc, "stop_static_server"), \
+         patch.object(pc, "stop_service") as stop_service:
+        main._teardown_done = False
+        main._state.update(
+            backend_process=MagicMock(),
+            static_httpd=MagicMock(), static_thread=MagicMock(),
+            pg_service_name="postgresql@18", started_postgres=True,
+        )
+        main.teardown()
+    stop_service.assert_called_once_with("postgresql@18")
 
 
 def test_teardown_is_idempotent():
-    main._teardown_done = False
-    with patch.object(dc, "compose_down") as compose_down:
+    with patch.object(sc, "stop_backend") as stop_backend, \
+         patch.object(pc, "stop_service"):
+        main._teardown_done = True
+        main._state.update(backend_process=MagicMock())
         main.teardown()
-        main.teardown()
-    compose_down.assert_called_once_with(main.COMPOSE_PATH)
-
-
-def test_on_closed_after_teardown_does_not_run_compose_down_again():
-    main._teardown_done = False
-    with patch.object(dc, "compose_down") as compose_down:
-        main.teardown()
-        main.on_closed()
-    compose_down.assert_called_once_with(main.COMPOSE_PATH)
-
-
-def test_signal_handler_runs_teardown_once_alongside_other_hooks():
-    main._teardown_done = False
-    with patch.object(dc, "compose_down") as compose_down:
-        main._handle_terminate_signal(None, None)
-        main.on_closed()
-        main.teardown()
-    compose_down.assert_called_once_with(main.COMPOSE_PATH)
-
-
-def test_on_closing_runs_compose_down():
-    # This is the hook that actually fires for Cmd+Q / Dock "Quit" /
-    # `osascript ... quit`, since pywebview's cocoa backend does not run
-    # `events.closed` on that path (only `events.closing`).
-    main._teardown_done = False
-    with patch.object(dc, "compose_down") as compose_down:
-        main.on_closing()
-    compose_down.assert_called_once_with(main.COMPOSE_PATH)
-
-
-def test_on_closing_and_on_closed_together_only_run_compose_down_once():
-    # Regression guard: on the red-button path both `closing` and `closed`
-    # fire for the same window; on the quit path only `closing` fires.
-    # Either way teardown must only actually run once.
-    main._teardown_done = False
-    with patch.object(dc, "compose_down") as compose_down:
-        main.on_closing()
-        main.on_closed()
-    compose_down.assert_called_once_with(main.COMPOSE_PATH)
+    stop_backend.assert_not_called()

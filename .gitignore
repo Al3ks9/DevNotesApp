@@ -26,3 +26,8 @@ docs/
 # Mac packaging
 mac/.build-venv/
 mac/app/resources/docker-compose.yml
+mac/app/resources/vendor/
+mac/app/resources/migrations/
+mac/app/resources/frontend_dist/
+mac/app/resources/backend_scripts/
+mac/app/resources/runtime_python.txt

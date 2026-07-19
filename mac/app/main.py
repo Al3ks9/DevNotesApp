@@ -2,23 +2,37 @@ import atexit
 import json
 import os
 import signal
+import sys
+import threading
 
-import docker_control as dc
-
-APP_URL = "http://localhost:8080"
-HEALTH_URL = "http://localhost:8080/api/health"
+FRONTEND_PORT = 30080
+BACKEND_PORT = 30081
+FRONTEND_URL = f"http://localhost:{FRONTEND_PORT}"
+BACKEND_HEALTH_URL = f"http://localhost:{BACKEND_PORT}/health"
+BACKEND_LOG_PATH = os.path.expanduser("~/Library/Logs/DevNotes/backend.log")
 
 
 def resource_path(name: str) -> str:
     resource_dir = os.environ.get("RESOURCEPATH")
     if resource_dir is None:
         resource_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
-    else:
-        resource_dir = os.path.join(resource_dir, "resources")
     return os.path.join(resource_dir, name)
 
 
-COMPOSE_PATH = resource_path("docker-compose.yml")
+sys.path.insert(0, resource_path("vendor"))
+
+import pg_control as pc  # noqa: E402
+import server_control as sc  # noqa: E402
+
+_state = {
+    "backend_process": None,
+    "static_httpd": None,
+    "static_thread": None,
+    "pg_service_name": None,
+    "started_postgres": False,
+}
+
+_lock = threading.Lock()
 
 
 def window_is_open(window) -> bool:
@@ -40,57 +54,118 @@ def show_error(window, message: str, details: str = "") -> None:
     window.evaluate_js(f"setError({json.dumps(message)}, {json.dumps(details)})")
 
 
+def _python_executable() -> str:
+    with open(resource_path("runtime_python.txt")) as f:
+        return f.read().strip()
+
+
+def _start_backend_process(user: str) -> None:
+    database_url = f"postgresql+asyncpg://{user}@localhost:5432/devnotes"
+    cors_origins_json = json.dumps([FRONTEND_URL])
+    args = [
+        resource_path("vendor"),
+        resource_path("backend_scripts"),
+        user,
+        "devnotes",
+        database_url,
+        cors_origins_json,
+        resource_path(os.path.join("migrations", "alembic.ini")),
+        resource_path(os.path.join("migrations", "alembic")),
+        "127.0.0.1",
+        str(BACKEND_PORT),
+    ]
+    os.makedirs(os.path.dirname(BACKEND_LOG_PATH), exist_ok=True)
+    proc = sc.start_backend(
+        _python_executable(),
+        resource_path(os.path.join("backend_scripts", "backend_runner.py")),
+        args,
+        BACKEND_LOG_PATH,
+    )
+    _state["backend_process"] = proc
+
+
 def startup_sequence(window) -> None:
+    user = pc.current_user()
     try:
-        if not dc.is_docker_installed():
+        service_name = pc.find_installed_service()
+        if service_name is None:
             show_error(
                 window,
-                "Docker Desktop is not installed.",
-                "Install it from https://www.docker.com/products/docker-desktop/ and relaunch DevNotes.",
+                "Postgres is not installed.",
+                "Install it with `brew install postgresql@15` (or any recent version), "
+                "then relaunch DevNotes.",
             )
             return
-        if not dc.is_docker_running():
-            set_status(window, "Starting Docker Desktop…")
-            dc.launch_docker_desktop()
-            dc.wait_for_docker()
-        set_status(window, "Pulling images (first run can take a few minutes)…")
-        dc.compose_up(COMPOSE_PATH)
-        set_status(window, "Starting services…")
-        dc.wait_for_health(HEALTH_URL)
-    except dc.DockerStartTimeoutError:
-        show_error(window, "Docker Desktop did not start in time.")
+        _state["pg_service_name"] = service_name
+
+        if not pc.is_service_running(service_name):
+            set_status(window, "Starting Postgres…")
+            pc.start_service(service_name)
+            pc.wait_for_ready(user)
+            _state["started_postgres"] = True
+
+        # Database setup, migrations, and the backend itself all run inside
+        # backend_runner.py under a plain (non-py2app-frozen) interpreter —
+        # asyncpg's compiled extension raises `SystemError: ... raised
+        # unreported exception` when imported inside py2app's frozen
+        # bootstrap, even though the same compiled files import fine under a
+        # normal interpreter. See backend_runner.py's module docstring.
+        set_status(window, "Starting backend…")
+        _start_backend_process(user)
+        try:
+            sc.wait_for_http(BACKEND_HEALTH_URL, proc=_state["backend_process"])
+        except sc.ServerStartTimeoutError as exc:
+            crash_output = sc.backend_crash_output(BACKEND_LOG_PATH)
+            detail = f"{exc}\n\n{crash_output}" if crash_output else str(exc)
+            raise sc.ServerStartTimeoutError(detail) from exc
+
+        set_status(window, "Starting frontend…")
+        httpd, static_thread = sc.start_static_server(
+            resource_path("frontend_dist"), "127.0.0.1", FRONTEND_PORT
+        )
+        _state["static_httpd"] = httpd
+        _state["static_thread"] = static_thread
+        sc.wait_for_http(FRONTEND_URL)
+    except pc.PostgresStartTimeoutError:
+        show_error(window, "Postgres did not start in time.")
         return
-    except dc.ComposeUpError as exc:
-        show_error(window, "Failed to start DevNotes containers.", exc.stderr)
+    except sc.ServerStartTimeoutError as exc:
+        show_error(window, "DevNotes did not become ready in time.", str(exc))
         return
-    except dc.HealthCheckTimeoutError:
-        logs = dc.compose_logs_tail(COMPOSE_PATH, "backend")
-        show_error(window, "DevNotes did not become ready in time.", logs)
+    except OSError as exc:
+        show_error(window, "Failed to start DevNotes.", str(exc))
         return
     except Exception as exc:
         show_error(window, "DevNotes failed to start.", str(exc))
         return
 
     if window_is_open(window):
-        window.load_url(APP_URL)
+        window.load_url(FRONTEND_URL)
 
 
 _teardown_done = False
 
 
 def teardown() -> None:
-    """Stop the containers this app started. Safe to call more than once —
-    only the first call actually invokes `docker compose down`.
+    """Stop what this app started. Safe to call more than once — only the
+    first call actually tears anything down.
 
     Multiple exit paths can each try to trigger teardown (the window-closed
     event, an `atexit` hook, and a signal handler), so idempotency here is
     what keeps that from doing redundant work or racing itself.
     """
     global _teardown_done
-    if _teardown_done:
-        return
-    _teardown_done = True
-    dc.compose_down(COMPOSE_PATH)
+    with _lock:
+        if _teardown_done:
+            return
+        _teardown_done = True
+
+    if _state["backend_process"] is not None:
+        sc.stop_backend(_state["backend_process"])
+    if _state["static_httpd"] is not None:
+        sc.stop_static_server(_state["static_httpd"], _state["static_thread"])
+    if _state["started_postgres"] and _state["pg_service_name"] is not None:
+        pc.stop_service(_state["pg_service_name"])
 
 
 def on_closed() -> None:
@@ -112,25 +187,14 @@ def main() -> None:
     window.events.closed += on_closed
 
     # `window.events.closed` only fires once pywebview actually tears a
-    # window down (e.g. after the red close button is clicked and
-    # `windowWillClose_` runs). Quitting the app as a whole — Cmd+Q, Dock
-    # "Quit", or `osascript ... quit` — goes through Cocoa's
-    # `applicationShouldTerminate_` instead, which (per pywebview's cocoa
-    # backend) only fires `window.events.closing` for each open window and
-    # then lets NSApplication terminate the process; `events.closed` never
-    # fires on that path, so `on_closed` alone misses it. Binding teardown
-    # to `events.closing` as well covers this: pywebview constructs that
-    # event with should_lock=True, so its handlers run synchronously
-    # in-thread as part of handling the quit, before the process actually
-    # exits — unlike `events.closed`, whose handlers run on a background
-    # thread pywebview does not wait for.
-    #
-    # atexit/signal handlers are kept as best-effort extra backstops for
-    # termination paths that bypass Cocoa's window-close machinery
-    # entirely (e.g. a plain SIGTERM), even though they were empirically
-    # not sufficient on their own for the Cmd+Q path.
-    # `teardown()` is idempotent, so it doesn't matter how many of these
-    # actually fire for a given quit.
+    # window down (e.g. after the red close button is clicked). Quitting the
+    # app as a whole — Cmd+Q, Dock "Quit" — goes through Cocoa's
+    # `applicationShouldTerminate_` instead, which only fires
+    # `window.events.closing` and then lets NSApplication terminate the
+    # process; `events.closed` never fires on that path. Binding teardown to
+    # `events.closing` as well covers this, and pywebview constructs that
+    # event with should_lock=True so its handlers run synchronously in-thread
+    # before the process actually exits.
     window.events.closing += on_closing
     atexit.register(teardown)
     signal.signal(signal.SIGTERM, _handle_terminate_signal)

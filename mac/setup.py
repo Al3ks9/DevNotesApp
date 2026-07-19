@@ -2,14 +2,13 @@ from setuptools import setup
 
 APP = ["app/main.py"]
 DATA_FILES = [
-    (
-        "resources",
-        [
-            "app/resources/loading.html",
-            "app/resources/error.html",
-            "app/resources/docker-compose.yml",
-        ],
-    )
+    "app/resources/loading.html",
+    "app/resources/error.html",
+    "app/resources/vendor",
+    "app/resources/migrations",
+    "app/resources/frontend_dist",
+    "app/resources/backend_scripts",
+    "app/resources/runtime_python.txt",
 ]
 OPTIONS = {
     "argv_emulation": False,
